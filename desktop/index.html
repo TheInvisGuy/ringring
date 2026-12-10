@@ -1,0 +1,156 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>RingRing</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#1b1b1d;color:#f2f2f2;font-family:system-ui,Segoe UI,sans-serif;overflow:hidden}
+#app{position:absolute;inset:0;transition:none}
+.scr{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;padding:24px;overflow:auto}.scr.on{display:flex}
+h1{margin:6px 0}.mut{color:#9a9aa2;font-size:14px;text-align:center}
+input{background:#2a2a2e;border:1px solid #444;color:#fff;padding:10px 12px;border-radius:10px;font:inherit;width:100%}
+button{font:inherit;color:inherit;cursor:pointer;border:0;border-radius:10px;padding:10px 16px;background:#7c5cff}
+.box{width:100%;max-width:440px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:8px;align-items:center}.fr{background:#2a2a2e;border-radius:12px;padding:10px 12px}.fr b{flex:1}
+.dot{width:10px;height:10px;border-radius:50%;background:#666}.dot.on{background:#2ecc71}
+.call{background:#2ecc71}.call[disabled]{background:#444;cursor:not-allowed}.end{background:#e74c3c}.sm{padding:6px 10px;background:#444;font-size:12px}
+#err,#note{min-height:20px;font-size:14px;text-align:center}#err{color:#ff7675}#note{color:#ffd27a}
+#radial{position:relative;width:360px;height:360px;margin:8px 0}
+.o{position:absolute;border-radius:50%;display:grid;place-items:center;padding:0;transition:transform .15s}.o:hover{transform:scale(1.2)}
+.o svg{width:55%;height:55%;fill:#fff}
+.o i{position:absolute;top:100%;left:50%;transform:translateX(-50%);font:700 9px system-ui;font-style:normal;white-space:nowrap}
+#tip{min-height:40px;text-align:center;font-size:14px;color:#9a9aa2}#tip b{color:#fff}
+#vids{display:none;gap:12px;width:100%;max-width:760px;margin:10px 0}#vids video{flex:1;min-width:0;width:50%;background:#333;border-radius:14px}
+.hid{position:absolute;width:1px;height:1px;opacity:0}
+#flash{position:fixed;inset:0;pointer-events:none;z-index:8;opacity:0}canvas{position:fixed;inset:0;pointer-events:none;z-index:9}
+.av{width:90px;height:90px;border-radius:50%;background:#7c5cff;display:grid;place-items:center;font-size:36px;font-weight:700}
+</style></head><body>
+<div id="app">
+<div class="scr on" id="s-login"><div class="box" style="margin-top:60px"><h1>📞 RingRing</h1>
+<p class="mut">Friends-only calls. Connect to your server and pick a name.</p>
+<input id="srv" placeholder="Server address, e.g. wss://my-server.onrender.com"><input id="nm" placeholder="Your name (2-20 letters/numbers)">
+<button onclick="connect()">Connect</button><div id="err"></div></div></div>
+
+<div class="scr" id="s-main"><div class="box"><div class="row"><h1 style="flex:1">RingRing</h1><span class="mut">You: <b id="me"></b></span></div>
+<div class="row"><input id="af" placeholder="Add a friend by name"><button onclick="addF()">Add</button></div>
+<div id="note"></div><div id="reqs"></div><div id="fl"></div>
+<p class="mut">You can call a friend once you have both added each other and they are online.</p></div></div>
+
+<div class="scr" id="s-ring"><div class="av" id="rav" style="margin-top:100px"></div><h1 id="rt"></h1><p class="mut" id="rs">Calling… waiting for them to choose how to answer</p><button class="end" onclick="endCall(true,'Call cancelled')">Cancel</button></div>
+
+<div class="scr" id="s-in"><div style="text-align:center"><b id="inn" style="font-size:22px"></b><div class="mut">is calling you. Choose how to answer</div></div><div id="radial"></div><div id="tip">Hover a bubble to see what it does</div></div>
+
+<div class="scr" id="s-call"><div class="av" id="cav" style="margin-top:20px"></div><h1 id="ct"></h1><p class="mut" id="cm">Connecting…</p>
+<div id="vids"><video id="lv" autoplay muted playsinline></video><video id="rv" autoplay playsinline></video></div>
+<button class="end" style="margin-top:auto" onclick="endCall(true)">End call</button></div>
+</div>
+<div id="flash"></div><canvas id="cv"></canvas>
+<script>
+const {ipcRenderer}=require('electron');
+const $=id=>document.getElementById(id),app=$('app');
+let ws,me=null,peer=null,role=null,pc=null,ls=null,roster=[],reqs=[],tick=null,noAns=null,sec=0;
+const tok=localStorage.tok||(localStorage.tok=[1,2,3].map(()=>Math.random().toString(36).slice(2)).join('')+Date.now());
+$('srv').value=localStorage.srv||'ws://localhost:8080';$('nm').value=localStorage.nm||'';
+const show=id=>{document.querySelectorAll('.scr').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')};
+const err=t=>{$('err').textContent=t||''};
+let noteT;const note=t=>{$('note').textContent=t;clearTimeout(noteT);noteT=setTimeout(()=>$('note').textContent='',7000)};
+const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
+function connect(){err('');const url=$('srv').value.trim();localStorage.srv=url;localStorage.nm=$('nm').value.trim();
+  try{ws=new WebSocket(url)}catch(e){return err('That server address is not valid')}
+  ws.onopen=()=>send({t:'login',name:$('nm').value.trim(),token:tok});
+  ws.onmessage=e=>handle(JSON.parse(e.data));
+  ws.onerror=()=>err('Could not reach the server');
+  ws.onclose=()=>{if(me){me=null;endCall(false);show('s-login');err('Disconnected from the server')}}}
+function handle(m){
+  if(m.t==='err'){if(me){note(m.msg);if(m.offline&&role==='caller'&&!pc)endCall(false)}else err(m.msg);return}
+  if(m.t==='ok'){me=m.name;$('me').textContent=me;show('s-main');return}
+  if(m.t==='roster'){roster=m.friends;reqs=m.requests;draw();
+    if(peer&&role&&!roster.find(f=>f.name===peer&&f.online)){endCall(false);note('Your friend went offline')}return}
+  if(m.t==='call'){if(peer)return send({t:'choice',to:m.from,action:'decline'});
+    peer=m.from;role='callee';$('inn').textContent='👤 '+m.from;$('tip').textContent='Hover a bubble to see what it does';show('s-in');ipcRenderer.send('ring',m.from);return}
+  if(m.from!==peer)return;
+  if(m.t==='hangup'){endCall(false);note('Call ended');return}
+  if(m.t==='signal')return onSignal(m.data);
+  if(m.t==='choice'&&role==='caller'){const a=m.action;
+    if(a==='decline'){endCall(false);return note(m.from+' declined')}
+    if(a==='busy'){endCall(false);return note(m.from+' says: "Can\'t talk, call you later"')}
+    if(a==='callback'){endCall(false);return note(m.from+' declined, but is calling you back…')}
+    if(a==='snooze'){$('rs').textContent=m.from+' snoozed. They will answer in a moment…';return}
+    clearTimeout(noAns);startMedia(a).then(async()=>{enterCall();ls.getTracks().forEach(t=>pc.addTrack(t,ls));
+      const o=await pc.createOffer();await pc.setLocalDescription(o);send({t:'signal',to:peer,data:o});fx(a)}).catch(e=>{note('Could not start media: '+e.message);endCall(true)})}}
+function draw(){const fl=$('fl');fl.innerHTML='';
+  $('reqs').innerHTML=reqs.map(r=>`<div class="fr row"><b>${r}</b><span class="mut">wants to be friends</span><button onclick="addName('${r}')">Accept</button></div>`).join('');
+  roster.forEach(f=>{const d=document.createElement('div');d.className='fr row';d.style.marginBottom='8px';
+    d.innerHTML=`<span class="dot ${f.online?'on':''}"></span><b>${f.name}</b>${f.mutual?'':'<span class="mut">waiting for them to add you</span>'}`;
+    const c=document.createElement('button');c.className='call';c.textContent='📞 Call';c.disabled=!(f.mutual&&f.online);c.onclick=()=>startCall(f.name);
+    const x=document.createElement('button');x.className='sm';x.textContent='Remove';x.onclick=()=>send({t:'removeFriend',name:f.name});
+    d.append(c,x);fl.appendChild(d)})}
+const addName=n=>send({t:'addFriend',name:n});
+function addF(){const n=$('af').value.trim();if(n)addName(n);$('af').value=''}
+function startCall(n){if(peer)return;peer=n;role='caller';$('rav').textContent=n[0].toUpperCase();$('rt').textContent='Calling '+n+'…';$('rs').textContent='Waiting for them to choose how to answer';
+  send({t:'call',to:n});show('s-ring');noAns=setTimeout(()=>{endCall(true);note('No answer')},45000)}
+// ---- media / WebRTC ----
+async function startMedia(a){
+  ls=await navigator.mediaDevices.getUserMedia({audio:true,video:a==='cams'});
+  if(a==='silent'&&role==='callee')ls.getAudioTracks().forEach(t=>t.enabled=false);
+  pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  pc.onicecandidate=e=>e.candidate&&send({t:'signal',to:peer,data:{ice:e.candidate}});
+  pc.ontrack=e=>{$('rv').srcObject=e.streams[0]};
+  pc.onconnectionstatechange=()=>{if(pc&&pc.connectionState==='connected')$('cm').textContent='Connected';if(pc&&pc.connectionState==='failed'){endCall(true);note('Connection failed (your network may block direct calls)')}};
+  const v=a==='cams';$('vids').style.display=v?'flex':'none';$('rv').classList.toggle('hid',!v);$('lv').srcObject=ls;$('lv').classList.toggle('hid',!v)}
+async function onSignal(d){if(!pc)return;
+  if(d.ice){try{await pc.addIceCandidate(d.ice)}catch(e){}return}
+  if(d.type==='offer'){await pc.setRemoteDescription(d);const a=await pc.createAnswer();await pc.setLocalDescription(a);send({t:'signal',to:peer,data:a})}
+  else if(d.type==='answer')await pc.setRemoteDescription(d)}
+function enterCall(){$('cav').textContent=peer[0].toUpperCase();$('ct').textContent=peer;$('cm').textContent='Connecting…';show('s-call');sec=0;clearInterval(tick);
+  tick=setInterval(()=>{sec++;if(pc&&pc.connectionState==='connected')$('cm').textContent=String(sec/60|0).padStart(2,'0')+':'+String(sec%60).padStart(2,'0')},1000)}
+function endCall(notify,msg){if(notify&&peer)send({t:'hangup',to:peer});
+  clearInterval(tick);clearTimeout(noAns);stopFx();ipcRenderer.send('stopring');
+  if(pc){pc.close();pc=null}if(ls){ls.getTracks().forEach(t=>t.stop());ls=null}
+  $('rv').srcObject=null;$('lv').srcObject=null;$('vids').style.display='none';peer=null;role=null;
+  if(msg)note(msg);if(me)show('s-main')}
+// ---- the answer menu ----
+const ico='<svg viewBox="0 0 24 24"><path d="M6.6 10.8a15 15 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.6 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.250.2 2.450.6 3.600a1 1 0 01-.25 1z"/></svg>';
+const O=[["Oroto","#9a9a9a","Silent answer: you hear them, your mic is muted","silent"],["Accept","#7ddc50","Normal answer","accept"],["Decline","#c2531e","Reject the call","decline"],
+["Nobus","#d9c42b","Both cameras turn on","cams"],["Lazorre","#3d6b27","Decline, then call them back automatically","callback"],["Zanter","#7a24e0","Nonstop confetti on both screens","confetti"],
+["Mandrec","#4a1fdc","Rain and lightning","rain"],["Poro","#1a1adf","Violent screen shaking","shake"],["Sicnorp","#3a1be0","Decline with the text: Can't talk, call you later","busy"],
+["Calala","#5da0e0","Hearts everywhere","hearts"],["Tomrin","#7ddfcf","Snooze: rings again in 10 seconds","snooze"],["Shirito","#7ddc8a","Fireworks","fire"],
+["Ruggry","#4f9292","Glitch the screen","glitch"],["Daridelo","#3a5adf","Meteor shower with explosions","meteor"],["Borique","#7a7418","Spooky night mode","dark"],
+["Xax","#6b4115","Chaotic strobe flash","flash"],["Staliosis","#a82ae0","Rainbow colour madness","rainbow"],["Stobbie","#c99524","The screen spins around","flip"],["Loglop","#d3b32b","Flickering inverted colours","invert"]];
+const R=$('radial'),C=180;
+O.forEach((o,i)=>{let x=C,y=C,s=58;if(i>0){const inn=i<=6,n=inn?6:O.length-7,k=inn?i-1:i-7,r=inn?82:140,a=-Math.PI/2+k*2*Math.PI/n+(inn?0:.2);x=C+r*Math.cos(a);y=C+r*Math.sin(a);s=inn?50:46}
+  const e=document.createElement('button');e.className='o';e.style.cssText=`width:${s}px;height:${s}px;left:${x-s/2}px;top:${y-s/2}px;background:${o[1]}`;
+  e.innerHTML=ico+`<i>${o[0]}</i>`;e.querySelector('svg').style.transform=`rotate(${(i*47)%360}deg)`;
+  e.onmouseenter=()=>$('tip').innerHTML=`<b>${o[0]}</b>: ${o[2]}`;e.onclick=()=>choose(o[3]);R.appendChild(e)});
+async function choose(a){ipcRenderer.send('stopring');const p=peer;
+  if(a==='decline'||a==='busy'||a==='callback'){send({t:'choice',to:p,action:a});peer=null;role=null;show('s-main');
+    if(a==='callback'){note('Declined. Calling '+p+' back in 2 seconds…');setTimeout(()=>{if(!peer)startCall(p)},2000)}return}
+  if(a==='snooze'){send({t:'choice',to:p,action:a});show('s-main');note('Snoozed. Ringing again in 10 seconds');
+    setTimeout(()=>{if(peer===p&&role==='callee'&&!pc){show('s-in');ipcRenderer.send('ring',p)}},10000);return}
+  try{await startMedia(a)}catch(e){note('Could not use your mic/camera: '+e.message);return endCall(true)}
+  ls.getTracks().forEach(t=>pc.addTrack(t,ls));send({t:'choice',to:p,action:a});enterCall();fx(a)}
+// ---- infinite chaotic effects (no sound); they stop when the call ends ----
+const cv=$('cv'),cx=cv.getContext('2d');let FX=[],P=[],M=[],raf=0;
+const rnd=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
+const every=(ms,fn)=>FX.push(setInterval(fn,ms)),sp=o=>P.push(Object.assign({x:0,y:0,vx:0,vy:0,g:0,l:200,s:24,a:0,vr:rnd(-.2,.2)},o));
+const jit=n=>app.style.transform=`translate(${rnd(-n,n)}px,${rnd(-n,n)}px) rotate(${rnd(-n/6,n/6)}deg)`;
+const fl=(c,o,keep)=>{const f=$('flash');f.style.background=c;f.style.opacity=o;if(!keep)setTimeout(()=>{if(FX.length)f.style.opacity=0},80)};
+function stopFx(){FX.forEach(clearInterval);FX=[];P=[];M=[];cancelAnimationFrame(raf);raf=0;cx.clearRect(0,0,cv.width,cv.height);$('flash').style.opacity=0;app.style.cssText=''}
+function frame(){cx.clearRect(0,0,cv.width,cv.height);const H=cv.height;P=P.filter(p=>p.l-->0);
+  P.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=p.g;p.a+=p.vr;cx.save();cx.translate(p.x,p.y);cx.rotate(p.a);cx.font=p.s+'px serif';cx.fillText(p.e,0,0);cx.restore()});
+  M=M.filter(m=>{m.x+=m.vx;m.y+=m.vy;const L=14,g=cx.createLinearGradient(m.x,m.y,m.x-m.vx*L,m.y-m.vy*L);g.addColorStop(0,'rgba(255,200,60,.9)');g.addColorStop(1,'rgba(255,60,0,0)');
+    cx.strokeStyle=g;cx.lineWidth=m.r*1.6;cx.lineCap='round';cx.beginPath();cx.moveTo(m.x,m.y);cx.lineTo(m.x-m.vx*L,m.y-m.vy*L);cx.stroke();cx.fillStyle='#ffd27a';cx.beginPath();cx.arc(m.x,m.y,m.r,0,6.3);cx.fill();
+    if(m.y>=H-40||m.x<-60){if(m.y>0){jit(18);setTimeout(()=>{if(FX.length)app.style.transform=''},160);fl('#f60',.6);for(let i=0;i<26;i++)sp({e:pick(['🔥','💥','🪨','✨']),x:m.x,y:H-40,vx:rnd(-9,9),vy:rnd(-16,-3),g:.4,l:70,s:rnd(16,36)})}return false}return true});
+  raf=FX.length?requestAnimationFrame(frame):0}
+function fx(a){cv.width=innerWidth;cv.height=innerHeight;const W=cv.width,H=cv.height;let hue=0;
+  const E={
+  confetti(){every(300,()=>{for(let i=0;i<35;i++)sp({e:pick(['🎉','🎊','✨','⭐','🪅','💥']),x:rnd(0,W),y:H+10,vx:rnd(-6,6),vy:rnd(-22,-8),g:.35,l:170,s:rnd(16,40)});fl(pick(['#ff0','#f0f','#0ff']),.2)})},
+  fire(){every(450,()=>{const x=rnd(50,W-50),y=rnd(80,H*.55);fl(pick(['#ff0','#0ff','#f0f']),.3);for(let i=0;i<36;i++){const an=i/36*6.283,v=rnd(3,9);sp({e:pick(['✨','🎆','💫','⭐']),x,y,vx:Math.cos(an)*v,vy:Math.sin(an)*v,g:.12,l:90,s:rnd(14,26)})}})},
+  rain(){every(50,()=>{for(let i=0;i<5;i++)sp({e:'💧',x:rnd(-50,W+50),y:-20,vx:rnd(-3,5),vy:rnd(12,20),l:90,s:rnd(14,26),vr:0})});every(2500,()=>{fl('#fff',.9);setTimeout(()=>FX.length&&jit(14),rnd(100,500))})},
+  hearts(){every(150,()=>{for(let i=0;i<4;i++)sp({e:pick(['❤️','💖','💕','💘','💗']),x:rnd(0,W),y:H+10,vx:rnd(-2,2),vy:rnd(-7,-2),l:240,s:rnd(18,50)})});every(700,()=>{app.style.transform='scale(1.03)';setTimeout(()=>FX.length&&(app.style.transform=''),120)})},
+  shake(){every(45,()=>jit(rnd(8,22)))},
+  flash(){every(70,()=>{fl(pick(['#fff','#f0f','#0ff','#ff0','#f00','#000']),rnd(.5,1),1);app.style.filter=Math.random()<.3?'invert(1)':''})},
+  glitch(){every(80,()=>{app.style.transform=`translate(${rnd(-14,14)}px,${rnd(-6,6)}px) skew(${rnd(-8,8)}deg)`;app.style.filter=`hue-rotate(${rnd(0,360)}deg) saturate(${rnd(1,5)})`;if(Math.random()<.15)fl(pick(['#0f0','#f0f','#0ff']),.5)})},
+  dark(){app.style.filter='brightness(.4) sepia(.6)';every(120,()=>app.style.filter=`brightness(${rnd(.05,.7)}) sepia(.6)`);every(1800,()=>{for(let i=0;i<4;i++)sp({e:pick(['🦇','👁️','🕷️','💀']),x:-30,y:rnd(50,H-100),vx:rnd(6,12),vy:rnd(-2,2),l:150,s:rnd(24,50)})})},
+  rainbow(){every(40,()=>{hue+=25;app.style.filter=`hue-rotate(${hue}deg) saturate(2.5)`;app.style.transform=`scale(${1+Math.sin(hue/20)*.04})`})},
+  flip(){const go=()=>app.style.transform=`rotate(${pick([0,90,180,270,-90,45])}deg) scale(${pick([1,.8,.9])})`;go();every(800,go)},
+  invert(){every(220,()=>app.style.filter=pick(['invert(1)','','invert(1) hue-rotate(90deg)','invert(1) contrast(2)','hue-rotate(180deg) invert(.5)']))},
+  meteor(){const add=()=>M.push({x:rnd(W*.1,W*1.1),y:-30,vx:rnd(-6,-3),vy:rnd(9,15),r:rnd(8,16)});add();add();every(500,add)}};
+  if(E[a]){E[a]();if(!raf)raf=requestAnimationFrame(frame)}}
+</script></body></html>
